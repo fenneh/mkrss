@@ -23,7 +23,12 @@ def issue_session(cfg: Config, response: Response) -> None:
 
 
 def clear_session(cfg: Config, response: Response) -> None:
-    response.delete_cookie(cfg.session_cookie_name)
+    response.delete_cookie(
+        cfg.session_cookie_name,
+        httponly=True,
+        samesite="lax",
+        secure=cfg.base_url.startswith("https://"),
+    )
 
 
 def is_authenticated(cfg: Config, request: Request) -> bool:

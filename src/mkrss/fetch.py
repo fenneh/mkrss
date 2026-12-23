@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from contextlib import suppress
+from urllib.parse import urlparse
 
 import httpx
 
@@ -10,6 +11,13 @@ DEFAULT_USER_AGENT = "mkrss/0.1 (+https://github.com/fenneh/mkrss)"
 HTTP_TIMEOUT = 15.0
 BROWSER_TIMEOUT_MS = 25000
 BROWSER_CONCURRENCY = 2
+_ALLOWED_SCHEMES = ("http", "https")
+
+
+def _validate_url(url: str) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.netloc:
+        raise ValueError(f"unsupported or invalid URL: {url!r}")
 
 
 class Fetcher:
@@ -47,8 +55,15 @@ class Fetcher:
             if self._browser is None:
                 from playwright.async_api import async_playwright
 
-                self._playwright = await async_playwright().start()
-                self._browser = await self._playwright.chromium.launch(headless=True)
+                pw = await async_playwright().start()
+                try:
+                    browser = await pw.chromium.launch(headless=True)
+                except BaseException:
+                    with suppress(Exception):
+                        await pw.stop()
+                    raise
+                self._playwright = pw
+                self._browser = browser
         return self._browser
 
     async def fetch(
@@ -59,6 +74,7 @@ class Fetcher:
         user_agent: str | None = None,
         encoding: str | None = None,
     ) -> str:
+        _validate_url(url)
         if render_mode == "browser":
             return await self._fetch_browser(url, user_agent=user_agent)
         return await self._fetch_http(url, user_agent=user_agent, encoding=encoding)

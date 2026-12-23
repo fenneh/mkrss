@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from mkrss import db
 from mkrss.models import Feed, FeedField
 
@@ -191,3 +193,38 @@ def test_list_due_feed_ids_excludes_recent_feed(tmp_path):
     due = db.list_due_feed_ids(conn)
     assert feed_id_stale in due
     assert feed_id_recent not in due
+
+
+def test_update_feed_rolls_back_on_duplicate_field_name(tmp_path):
+    conn = _setup(tmp_path)
+    feed = _feed()
+    feed.fields = [FeedField(name="title", selector="h1")]
+    feed_id = db.insert_feed(conn, feed)
+
+    loaded = db.get_feed_by_id(conn, feed_id)
+    assert loaded is not None
+    loaded.title = "Should Roll Back"
+    loaded.fields = [
+        FeedField(name="dup", selector="h1"),
+        FeedField(name="dup", selector="h2"),
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        db.update_feed(conn, loaded)
+
+    reloaded = db.get_feed_by_id(conn, feed_id)
+    assert reloaded is not None
+    assert reloaded.title == "Test Feed"
+    assert [f.name for f in reloaded.fields] == ["title"]
+
+
+def test_insert_feed_rolls_back_on_duplicate_field_name(tmp_path):
+    conn = _setup(tmp_path)
+    feed = _feed("atomic-insert")
+    feed.fields = [
+        FeedField(name="dup", selector="h1"),
+        FeedField(name="dup", selector="h2"),
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_feed(conn, feed)
+
+    assert db.get_feed_by_slug(conn, "atomic-insert") is None

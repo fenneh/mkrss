@@ -32,9 +32,9 @@ templates = Jinja2Templates(directory=str(ROOT / "templates"))
 async def lifespan(app: FastAPI):
     cfg: Config = load()
     if not cfg.editor_password:
-        logger.warning("EDITOR_PASSWORD is not set — editor routes will return 404")
+        logger.warning("EDITOR_PASSWORD is not set - editor routes will redirect to /disabled")
     if cfg.session_secret == "dev-secret-change-me":
-        logger.warning("SESSION_SECRET is using the dev default — set it in production")
+        logger.warning("SESSION_SECRET is using the dev default - set it in production")
 
     conn = db.connect(cfg.db_path)
     db.migrate(conn)
@@ -103,6 +103,7 @@ def _form_to_feed(form, *, existing: Feed | None = None) -> Feed:
         selectors = form.getlist("field_selector")
         attributes = form.getlist("field_attribute")
         transforms = form.getlist("field_transform")
+        seen_names: dict[str, int] = {}
         for i, name in enumerate(names):
             name = (name or "").strip()
             sel = (selectors[i] if i < len(selectors) else "").strip()
@@ -113,24 +114,35 @@ def _form_to_feed(form, *, existing: Feed | None = None) -> Feed:
             source = (sources[i] if i < len(sources) else "item").strip() or "item"
             if source not in ("item", "post"):
                 source = "item"
-            fields.append(
-                FeedField(
-                    name=name,
-                    selector=sel,
-                    attribute=attr,
-                    transform=trans,
-                    position=i,
-                    source=source,
-                )
+            ff = FeedField(
+                name=name,
+                selector=sel,
+                attribute=attr,
+                transform=trans,
+                position=len(fields),
+                source=source,
             )
+            if name in seen_names:
+                ff.position = seen_names[name]
+                fields[seen_names[name]] = ff
+            else:
+                seen_names[name] = len(fields)
+                fields.append(ff)
+
+    source_url = (form.get("source_url") or "").strip()
+    link = (form.get("link") or "").strip() or source_url
+    try:
+        refresh_minutes = max(1, int((form.get("refresh_minutes") or "").strip() or 30))
+    except ValueError:
+        refresh_minutes = existing.refresh_minutes if existing else 30
 
     return Feed(
         id=existing.id if existing else 0,
         slug=existing.slug if existing else slugs.generate(form.get("slug_seed") or form.get("title")),
-        source_url=(form.get("source_url") or "").strip(),
+        source_url=source_url,
         title=(form.get("title") or "").strip() or "Untitled feed",
         description=(form.get("description") or "").strip(),
-        link=(form.get("link") or form.get("source_url") or "").strip(),
+        link=link,
         extraction_mode=extraction_mode,
         render_mode=render_mode,
         item_selector=(form.get("item_selector") or "").strip() or None,
@@ -140,7 +152,7 @@ def _form_to_feed(form, *, existing: Feed | None = None) -> Feed:
         title_template=(form.get("title_template") or "{title}").strip() or "{title}",
         link_template=(form.get("link_template") or "{link}").strip() or "{link}",
         description_template=(form.get("description_template") or "{description}").strip() or "{description}",
-        refresh_minutes=max(1, int(form.get("refresh_minutes") or 30)),
+        refresh_minutes=refresh_minutes,
         user_agent=(form.get("user_agent") or "").strip() or None,
         encoding=(form.get("encoding") or "").strip() or None,
         last_fetched_at=existing.last_fetched_at if existing else None,
@@ -354,7 +366,7 @@ async def feed_refresh(slug: str, request: Request) -> Response:
 
 
 @app.post("/feeds/{slug}/delete")
-def feed_delete(slug: str, request: Request) -> Response:
+async def feed_delete(slug: str, request: Request) -> Response:
     redirect = _editor_or_redirect(request)
     if redirect:
         return redirect

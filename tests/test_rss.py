@@ -106,3 +106,38 @@ def test_to_datetime_invalid_string_returns_utc_now():
     after = datetime.now(UTC)
     assert before <= result <= after
     assert result.tzinfo is not None
+
+
+def test_build_feed_xml_preserves_item_order():
+    xml = build_feed_xml(
+        _feed(), [_item("first"), _item("second"), _item("third")], base_url="https://x.test"
+    )
+    text = xml.decode()
+    assert text.index("Title first") < text.index("Title second") < text.index("Title third")
+
+
+def test_build_feed_xml_unparseable_published_at_falls_back_to_first_seen_at():
+    item = _item("a")
+    item.published_at = "not-a-valid-date"
+    item.first_seen_at = "2024-03-15T12:30:00Z"
+    xml = build_feed_xml(_feed(), [item], base_url="https://x.test").decode()
+    assert "Fri, 15 Mar 2024 12:30:00 +0000" in xml
+
+
+def test_build_feed_xml_strips_invalid_xml_control_chars():
+    feed = _feed()
+    feed.title = "Feed\x00 Title\x0b"
+    item = _item("a")
+    item.title = "Bad\x0cTitle\x1f"
+    item.description = "<p>Hello\x08World</p>"
+    xml = build_feed_xml(feed, [item], base_url="https://x.test").decode()
+    assert "Feed Title" in xml
+    assert "BadTitle" in xml
+    assert "HelloWorld" in xml
+
+
+def test_build_feed_xml_empty_feed_link_falls_back_to_self_url():
+    feed = _feed()
+    feed.link = ""
+    xml = build_feed_xml(feed, [], base_url="https://x.test").decode()
+    assert "https://x.test/feeds/aisi-blog-3f9c2a1b.xml" in xml

@@ -79,7 +79,11 @@ async def enrich_with_post(
 ) -> None:
     """Fetch the followed link and merge post-source fields into item.fields. Mutates item."""
     fields = post_fields(feed)
-    if not fields or not link:
+    if not fields:
+        return
+    if not link:
+        for f in fields:
+            item.fields.setdefault(f.name, "")
         return
     try:
         post_html = await fetcher.fetch(
@@ -95,6 +99,8 @@ async def enrich_with_post(
         return
     extracted, errors = extractor_css.extract_post(post_html, fields, link)
     item.fields.update(extracted)
+    for f in fields:
+        item.fields.setdefault(f.name, "")
     if errors:
         item.errors.extend(errors)
 

@@ -26,7 +26,11 @@
 <ul class="items-list">
 {% for item in items %}
 <li>
-  <a href="{{ item.link }}" target="_blank" rel="noopener"><strong>{{ item.title }}</strong></a>
+  {% if item.link.lower().startswith(('http://', 'https://')) %}
+  <a href="{{ item.link }}" target="_blank" rel="noopener"><strong>{{ item.title or item.link }}</strong></a>
+  {% else %}
+  <strong>{{ item.title or item.link }}</strong>
+  {% endif %}
   <span class="muted small">— first seen {{ item.first_seen_at }}</span>
 </li>
 {% endfor %}

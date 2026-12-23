@@ -1,6 +1,7 @@
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -73,6 +74,21 @@ MIGRATIONS: list[str] = [
 
 def now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@contextmanager
+def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    else:
+        conn.execute("COMMIT")
 
 
 def connect(db_path: str) -> sqlite3.Connection:
@@ -180,91 +196,94 @@ def list_due_feed_ids(conn: sqlite3.Connection) -> list[int]:
 
 def insert_feed(conn: sqlite3.Connection, feed: Feed) -> int:
     ts = now_iso()
-    cur = conn.execute(
-        """
-        INSERT INTO feeds (
-          slug, source_url, title, description, link,
-          extraction_mode, render_mode,
-          item_selector, global_pattern, item_pattern, reverse_order,
-          title_template, link_template, description_template,
-          refresh_minutes, user_agent, encoding,
-          created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        (
-            feed.slug,
-            feed.source_url,
-            feed.title,
-            feed.description,
-            feed.link,
-            feed.extraction_mode,
-            feed.render_mode,
-            feed.item_selector,
-            feed.global_pattern,
-            feed.item_pattern,
-            int(feed.reverse_order),
-            feed.title_template,
-            feed.link_template,
-            feed.description_template,
-            feed.refresh_minutes,
-            feed.user_agent,
-            feed.encoding,
-            ts,
-            ts,
-        ),
-    )
-    feed_id = cur.lastrowid
-    assert feed_id is not None
-    replace_fields(conn, feed_id, feed.fields)
+    with _transaction(conn):
+        cur = conn.execute(
+            """
+            INSERT INTO feeds (
+              slug, source_url, title, description, link,
+              extraction_mode, render_mode,
+              item_selector, global_pattern, item_pattern, reverse_order,
+              title_template, link_template, description_template,
+              refresh_minutes, user_agent, encoding,
+              created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                feed.slug,
+                feed.source_url,
+                feed.title,
+                feed.description,
+                feed.link,
+                feed.extraction_mode,
+                feed.render_mode,
+                feed.item_selector,
+                feed.global_pattern,
+                feed.item_pattern,
+                int(feed.reverse_order),
+                feed.title_template,
+                feed.link_template,
+                feed.description_template,
+                feed.refresh_minutes,
+                feed.user_agent,
+                feed.encoding,
+                ts,
+                ts,
+            ),
+        )
+        feed_id = cur.lastrowid
+        assert feed_id is not None
+        replace_fields(conn, feed_id, feed.fields)
     return feed_id
 
 
 def update_feed(conn: sqlite3.Connection, feed: Feed) -> None:
-    conn.execute(
-        """
-        UPDATE feeds SET
-          source_url=?, title=?, description=?, link=?,
-          extraction_mode=?, render_mode=?,
-          item_selector=?, global_pattern=?, item_pattern=?, reverse_order=?,
-          title_template=?, link_template=?, description_template=?,
-          refresh_minutes=?, user_agent=?, encoding=?,
-          updated_at=?
-        WHERE id=?
-        """,
-        (
-            feed.source_url,
-            feed.title,
-            feed.description,
-            feed.link,
-            feed.extraction_mode,
-            feed.render_mode,
-            feed.item_selector,
-            feed.global_pattern,
-            feed.item_pattern,
-            int(feed.reverse_order),
-            feed.title_template,
-            feed.link_template,
-            feed.description_template,
-            feed.refresh_minutes,
-            feed.user_agent,
-            feed.encoding,
-            now_iso(),
-            feed.id,
-        ),
-    )
-    replace_fields(conn, feed.id, feed.fields)
+    with _transaction(conn):
+        conn.execute(
+            """
+            UPDATE feeds SET
+              source_url=?, title=?, description=?, link=?,
+              extraction_mode=?, render_mode=?,
+              item_selector=?, global_pattern=?, item_pattern=?, reverse_order=?,
+              title_template=?, link_template=?, description_template=?,
+              refresh_minutes=?, user_agent=?, encoding=?,
+              updated_at=?
+            WHERE id=?
+            """,
+            (
+                feed.source_url,
+                feed.title,
+                feed.description,
+                feed.link,
+                feed.extraction_mode,
+                feed.render_mode,
+                feed.item_selector,
+                feed.global_pattern,
+                feed.item_pattern,
+                int(feed.reverse_order),
+                feed.title_template,
+                feed.link_template,
+                feed.description_template,
+                feed.refresh_minutes,
+                feed.user_agent,
+                feed.encoding,
+                now_iso(),
+                feed.id,
+            ),
+        )
+        replace_fields(conn, feed.id, feed.fields)
 
 
 def replace_fields(conn: sqlite3.Connection, feed_id: int, fields: Iterable[FeedField]) -> None:
-    conn.execute("DELETE FROM feed_fields WHERE feed_id = ?", (feed_id,))
-    for i, f in enumerate(fields):
-        conn.execute(
-            """
-            INSERT INTO feed_fields (feed_id, name, selector, attribute, transform, position, source)
-            VALUES (?,?,?,?,?,?,?)
-            """,
-            (feed_id, f.name, f.selector, f.attribute, f.transform, i, f.source),
-        )
+    with _transaction(conn):
+        conn.execute("DELETE FROM feed_fields WHERE feed_id = ?", (feed_id,))
+        for i, f in enumerate(fields):
+            conn.execute(
+                """
+                INSERT INTO feed_fields (feed_id, name, selector, attribute, transform, position, source)
+                VALUES (?,?,?,?,?,?,?)
+                """,
+                (feed_id, f.name, f.selector, f.attribute, f.transform, i, f.source),
+            )
 
 
 def delete_feed(conn: sqlite3.Connection, feed_id: int) -> None:
@@ -279,13 +298,14 @@ def update_feed_status(
     error: str | None,
     item_count: int | None,
 ) -> None:
+    ts = now_iso()
     conn.execute(
         """
         UPDATE feeds SET
           last_status=?, last_error=?, last_item_count=?, last_fetched_at=?, updated_at=?
         WHERE id=?
         """,
-        (status, error, item_count, now_iso(), now_iso(), feed_id),
+        (status, error, item_count, ts, ts, feed_id),
     )
 
 

@@ -190,3 +190,36 @@ async def test_tick_continues_after_one_feed_errors(tmp_path, monkeypatch):
     await tick(conn, fetcher)
 
     assert db.get_feed_by_id(conn, good_id).last_status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_refresh_dedupes_duplicate_links_within_same_listing(tmp_path):
+    conn = _setup(tmp_path)
+    listing_html = (
+        '<div class="card"><a href="/blog/dup">Dup 1</a></div>'
+        '<div class="card"><a href="/blog/dup">Dup 2</a></div>'
+    )
+    fetches: list[str] = []
+
+    class CountingFetcher(Fetcher):
+        async def fetch(self, url, *, render_mode, user_agent=None, encoding=None):
+            fetches.append(url)
+            if url.endswith("/blog"):
+                return listing_html
+            return POST_FIXTURE.read_text()
+
+    feed = _new_feed(
+        item_selector="div.card",
+        description_template="{body}",
+        fields=[
+            FeedField(name="link", selector="a", attribute="href", transform="absolute_url"),
+            FeedField(name="title", selector="a"),
+            FeedField(name="body", selector="article", source="post"),
+        ],
+    )
+    feed_id = db.insert_feed(conn, feed)
+
+    await refresh_one(conn, CountingFetcher(), feed_id)
+
+    assert fetches.count("https://www.aisi.gov.uk/blog/dup") == 1
+    assert len(db.list_items(conn, feed_id)) == 1

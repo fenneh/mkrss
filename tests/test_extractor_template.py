@@ -60,3 +60,8 @@ def test_p_aliases_match_numeric():
     items = extract(html, spec)
     assert items[0].fields["p1"] == items[0].fields["1"]
     assert items[0].fields["p5"] == items[0].fields["5"]
+
+
+def test_empty_item_pattern_returns_empty():
+    spec = TemplateExtractionSpec(global_pattern=None, item_pattern="", reverse_order=False)
+    assert extract("<p>anything</p>", spec) == []

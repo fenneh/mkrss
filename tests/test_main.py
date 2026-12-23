@@ -206,3 +206,58 @@ def test_feed_test_fetch_error(client):
     )
     assert resp.status_code == 200
     assert "fetch error" in resp.text
+
+
+def test_feed_save_handles_invalid_refresh_minutes_whitespace_link_and_duplicate_fields(client):
+    _login(client)
+    slug = _create_feed(client)
+    resp = client.post(
+        f"/feeds/{slug}",
+        data={
+            "source_url": "https://example.com/blog",
+            "link": "   ",
+            "title": "Cleaned Feed",
+            "extraction_mode": "css",
+            "render_mode": "http",
+            "item_selector": "article",
+            "refresh_minutes": "not-a-number",
+            "field_name": ["title", "title"],
+            "field_source": ["item", "item"],
+            "field_selector": ["h1", "h2"],
+            "field_attribute": ["", ""],
+            "field_transform": ["", ""],
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    from mkrss import db
+
+    saved = db.get_feed_by_slug(app.state.conn, slug)
+    assert saved is not None
+    assert saved.link == "https://example.com/blog"
+    assert saved.refresh_minutes == 30
+    assert len(saved.fields) == 1
+    assert saved.fields[0].selector == "h2"
+
+
+def test_feed_detail_does_not_render_javascript_link(client):
+    _login(client)
+    slug = _create_feed(client)
+    from mkrss import db
+
+    feed = db.get_feed_by_slug(app.state.conn, slug)
+    assert feed is not None
+    db.insert_item(
+        app.state.conn,
+        feed_id=feed.id,
+        guid="js-guid",
+        title="XSS Attempt",
+        link="javascript:alert(1)",
+        description="",
+        published_at=None,
+        raw_fields={},
+    )
+    resp = client.get(f"/feeds/{slug}")
+    assert resp.status_code == 200
+    assert "XSS Attempt" in resp.text
+    assert 'href="javascript:' not in resp.text

@@ -46,7 +46,8 @@ async def refresh_one(conn: sqlite3.Connection, fetcher: Fetcher, feed_id: int) 
         )
         return
 
-    has_post_fields = bool(post_fields(feed))
+    pfields = post_fields(feed)
+    has_post_fields = bool(pfields)
     existing_guids = {
         r["guid"] for r in conn.execute("SELECT guid FROM items WHERE feed_id = ?", (feed_id,)).fetchall()
     }
@@ -70,12 +71,13 @@ async def refresh_one(conn: sqlite3.Connection, fetcher: Fetcher, feed_id: int) 
         guid = sha256(link.encode()).hexdigest()
         if guid in existing_guids:
             continue
+        existing_guids.add(guid)
 
         if has_post_fields and post_fetched < POST_FETCH_LIMIT_PER_REFRESH:
             await enrich_with_post(feed, ex, link, fetcher)
             post_fetched += 1
         elif has_post_fields:
-            for f in post_fields(feed):
+            for f in pfields:
                 ex.fields.setdefault(f.name, "")
 
         rendered = render_items(feed, [ex])[0]

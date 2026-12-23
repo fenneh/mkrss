@@ -1,7 +1,10 @@
 from hashlib import sha256
 
+import pytest
+
+from mkrss.fetch import Fetcher
 from mkrss.models import ExtractedItem, Feed, FeedField
-from mkrss.pipeline import RenderedItem, extract, post_fields, render_items
+from mkrss.pipeline import RenderedItem, enrich_with_post, extract, post_fields, render_items
 
 
 def _feed(**overrides) -> Feed:
@@ -183,3 +186,28 @@ def test_extract_template_dispatches_to_template_extractor():
     assert len(items) == 2
     assert items[0].fields["1"] == "Alpha"
     assert items[1].fields["1"] == "Beta"
+
+
+@pytest.mark.asyncio
+async def test_enrich_with_post_defaults_fields_when_link_empty():
+    feed = _feed(fields=[FeedField(name="body", selector="article", source="post")])
+    item = ExtractedItem(fields={"title": "T"})
+    await enrich_with_post(feed, item, "", Fetcher())
+    assert item.fields["body"] == ""
+
+
+@pytest.mark.asyncio
+async def test_enrich_with_post_defaults_fields_when_post_unparseable(monkeypatch):
+    class EmptyFetcher(Fetcher):
+        async def fetch(self, url, *, render_mode, user_agent=None, encoding=None):
+            return ""
+
+    monkeypatch.setattr(
+        "mkrss.extractor_css.extract_post",
+        lambda html, fields, base_url: ({}, ["could not parse post page"]),
+    )
+    feed = _feed(fields=[FeedField(name="body", selector="article", source="post")])
+    item = ExtractedItem(fields={"title": "T"})
+    await enrich_with_post(feed, item, "https://example.com/1", EmptyFetcher())
+    assert item.fields["body"] == ""
+    assert "could not parse post page" in item.errors

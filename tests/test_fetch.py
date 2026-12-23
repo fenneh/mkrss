@@ -164,3 +164,36 @@ async def test_stop_suppresses_browser_close_errors():
 
     assert fetcher._browser is None
     assert fetcher._playwright is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "javascript:alert(1)", "", "/relative/path"])
+@pytest.mark.parametrize("mode", ["http", "browser"])
+async def test_fetch_rejects_non_http_schemes(url, mode):
+    fetcher = Fetcher()
+    with pytest.raises(ValueError, match="unsupported or invalid URL"):
+        await fetcher.fetch(url, render_mode=mode)
+
+
+@pytest.mark.asyncio
+async def test_ensure_browser_stops_playwright_on_launch_failure(monkeypatch):
+    fake_playwright_instance = MagicMock()
+    fake_playwright_instance.chromium.launch = AsyncMock(side_effect=RuntimeError("no chromium"))
+    fake_playwright_instance.stop = AsyncMock()
+
+    fake_async_playwright = MagicMock()
+    fake_async_playwright.return_value.start = AsyncMock(return_value=fake_playwright_instance)
+
+    monkeypatch.setattr(
+        "playwright.async_api.async_playwright",
+        fake_async_playwright,
+        raising=False,
+    )
+
+    fetcher = Fetcher()
+    with pytest.raises(RuntimeError, match="no chromium"):
+        await fetcher._ensure_browser()
+
+    fake_playwright_instance.stop.assert_awaited_once()
+    assert fetcher._playwright is None
+    assert fetcher._browser is None

@@ -23,6 +23,8 @@ def _compile(pattern: str) -> re.Pattern[str]:
 
 
 def extract(html: str, spec: TemplateExtractionSpec) -> list[ExtractedItem]:
+    if not spec.item_pattern:
+        return []
     text = html
     if spec.global_pattern:
         gre = _compile(spec.global_pattern)
