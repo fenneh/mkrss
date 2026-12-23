@@ -1,0 +1,120 @@
+# mkrss
+
+> Self-hosted RSS feed generator for Python 3.12+ backed by FastAPI, SQLite, selectolax, feedgen, APScheduler, HTMX, and optional Playwright Chromium.
+
+## Install and run
+
+```bash
+uv sync
+uv run playwright install chromium  # optional, required for render_mode="browser"
+uv run python scripts/seed.py       # optional, seeds AISI Blog example if DB is empty
+uv run uvicorn mkrss.main:app --host 0.0.0.0 --port 8000
+```
+
+Docker:
+
+```bash
+docker build -t mkrss .
+docker run -p 8000:8000 -v mkrss-data:/app/data \
+  -e BASE_URL=https://rss.example.com \
+  -e EDITOR_PASSWORD='change-me' \
+  -e SESSION_SECRET='32+-byte-random-hex' \
+  mkrss
+```
+
+## Environment variables
+
+- `EDITOR_PASSWORD` - single password for editor login. Unset by default; when unset, editor routes redirect (`303`) to `/disabled` while public feeds keep serving.
+- `SESSION_SECRET` - signing key for the 30-day `mkrss_session` cookie (default `"dev-secret-change-me"`; must be overridden in production).
+- `BASE_URL` - public origin without trailing slash (default `"http://localhost:8000"`). Used for RSS `<atom:link rel="self">` and sets `Secure` on session cookies when starting with `https://`.
+- `DB_PATH` - SQLite database path (default `"data/mkrss.sqlite3"`; `Dockerfile` sets `/app/data/mkrss.sqlite3`).
+
+## HTTP surface
+
+### Public routes (no auth)
+
+- `GET /health` -> `200 {"status": "ok"}`
+- `GET /feeds/{slug}.xml` -> `200 application/rss+xml; charset=utf-8` (`Cache-Control: public, max-age=300`, latest 50 items) or `404`
+- `GET /feeds/{slug}` -> `200 text/html` feed status page with latest 20 items, or `404`
+- `GET /disabled` -> `200 text/html` editor-disabled notice
+- `GET /login` -> `200 text/html` login form (or `303 /disabled` if `EDITOR_PASSWORD` unset)
+- `POST /login` - form field `password`; sets `mkrss_session` cookie and `303 /` on success, `401` on bad password
+- `POST /logout` -> clears `mkrss_session` cookie, `303 /login`
+
+### Editor routes (require `EDITOR_PASSWORD` and valid session cookie)
+
+Unauthenticated requests redirect `303 /login` (or `303 /disabled` when `EDITOR_PASSWORD` is unset).
+
+- `GET /` -> feed list
+- `GET /feeds/new` -> new feed form
+- `POST /feeds` -> inserts feed, attempts an immediate `refresh_one()`, redirects `303 /feeds/{slug}/edit`
+- `GET /feeds/{slug}/edit` -> edit form (`404` if unknown)
+- `POST /feeds/{slug}` -> updates feed and replaces its `feed_fields`, redirects `303 /feeds/{slug}/edit`
+- `POST /feeds/{slug}/test` -> HTMX preview fragment (`_items_preview.html`); fetches live, extracts up to 3 items, runs post-page enrichment if configured, does not persist
+- `POST /feeds/{slug}/refresh` -> runs `refresh_one()` immediately, redirects `303 /feeds/{slug}/edit`
+- `POST /feeds/{slug}/delete` -> deletes feed (cascades fields and items), redirects `303 /`
+
+### Feed form fields
+
+Accepted by `POST /feeds`, `POST /feeds/{slug}`, and `POST /feeds/{slug}/test`:
+- Feed metadata: `source_url`, `title` (default `"Untitled feed"`), `description`, `link` (defaults to `source_url`), `slug_seed` (create only), `refresh_minutes` (int >= 1, default `30`), `user_agent`, `encoding`.
+- Modes: `extraction_mode` (`"css"` | `"template"`), `render_mode` (`"http"` | `"browser"`).
+- CSS mode: `item_selector`, plus parallel repeated form lists `field_name`, `field_source` (`"item"` | `"post"`), `field_selector`, `field_attribute`, `field_transform`. Rows with empty `field_name` or `field_selector` are dropped.
+- Template mode: `global_pattern`, `item_pattern`, `reverse_order` (checkbox).
+- Output templates: `title_template` (default `"{title}"`), `link_template` (default `"{link}"`), `description_template` (default `"{description}"`).
+
+## Extraction rules and templates
+
+### CSS mode (`mkrss.extractor_css`)
+
+- `item_selector`: CSS selector matching each repeating listing card (parsed with `selectolax`).
+- Each `FeedField` selects the first match via `css_first(field.selector)`:
+  - If `attribute` is set, captures that HTML attribute value.
+  - Else if `transform == "raw_html"`, captures inner HTML of child nodes.
+  - Else captures deep text separated by spaces and stripped.
+- Supported `transform` values:
+  - `None` / `""` - no transform
+  - `"absolute_url"` - `urllib.parse.urljoin(base_url, value)`
+  - `"parse_date"` - `dateutil.parser.parse(value).isoformat()`
+  - `"strip_html"` - parses value as HTML and returns plain text
+  - `"raw_html"` - preserves inner HTML captured during extraction
+- `source`: `"item"` extracts from the listing card; `"post"` follows the item's rendered `link_template` URL and runs `extract_post()` against the fetched document body.
+
+### Template mode (`mkrss.extractor_template`)
+
+- rsseverything-compatible patterns compiled with `re.DOTALL`:
+  - `{%}` -> non-greedy capture group `(.*?)`
+  - `{*}` -> non-greedy wildcard `.*?`
+  - All other characters are regex-escaped.
+- Optional `global_pattern` narrows the HTML to its first match (`group(0)`) before running `item_pattern`; no match returns `[]`.
+- Captures populate `fields["p1"]`, `fields["1"]`, `fields["p2"]`, `fields["2"]`, ...
+- `reverse_order=True` reverses extracted item order.
+- Post-page enrichment is only active in CSS mode.
+
+### Output templates (`mkrss.templating`)
+
+- `render(template: str, fields: dict[str, str]) -> str`
+- Placeholders: `{field_name}` or positional `{%1}`, `{%2}`, ... (normalised to `{p1}`, `{p2}`, ...).
+- Default formatting HTML-escapes values (`html.escape(str(value), quote=True)`).
+- Append `:raw` (e.g. `{body:raw}`, `{%3:raw}`) to emit unescaped HTML.
+- Unknown placeholders, unsupported format specs, and malformed braces raise `TemplateError`.
+
+## Python modules
+
+- `mkrss.config`: `Config`, `load() -> Config`.
+- `mkrss.models`: `Feed`, `FeedField`, `Item`, `ExtractedItem`, `FieldSpec`, `CssExtractionSpec`, `TemplateExtractionSpec`, `ExtractionMode`, `RenderMode`.
+- `mkrss.db`: `connect(db_path)`, `migrate(conn)`, `list_feeds`, `list_due_feed_ids`, `get_feed_by_id`, `get_feed_by_slug`, `insert_feed`, `update_feed`, `replace_fields`, `delete_feed`, `update_feed_status`, `insert_item`, `prune_items(conn, feed_id, keep=100)`, `list_items(conn, feed_id, limit=50)`.
+- `mkrss.fetch`: `Fetcher` (`start()`, `stop()`, `fetch(url, *, render_mode, user_agent=None, encoding=None)`).
+- `mkrss.pipeline`: `RenderedItem` (with `.guid`), `extract(feed, html)`, `post_fields(feed)`, `enrich_with_post(feed, item, link, fetcher)`, `render_items(feed, extracted)`.
+- `mkrss.refresh`: `refresh_one(conn, fetcher, feed_id)`, `tick(conn, fetcher)`, `POST_FETCH_LIMIT_PER_REFRESH = 12`.
+- `mkrss.rss`: `feed_self_url(base_url, slug)`, `build_feed_xml(feed, items, *, base_url) -> bytes`.
+- `mkrss.slugs`: `slugify(text)`, `generate(seed_text=None) -> str` (`<slug>-<8-hex-chars>`).
+- `mkrss.auth`: `issue_session`, `clear_session`, `is_authenticated`, `verify_password`.
+
+## Behaviour and caveats
+
+- **Scheduling**: `AsyncIOScheduler` runs `tick()` every 1 minute and refreshes feeds where `last_fetched_at IS NULL` or elapsed time >= `refresh_minutes`.
+- **Deduplication and retention**: GUID is `sha256(link.encode()).hexdigest()`. Existing GUIDs are skipped before post-page fetches. At most 12 new items per refresh fetch post pages; remaining new items get empty post fields. DB retains 100 items per feed; XML outputs 50; detail page shows 20; preview tests 3.
+- **Dates**: `published_at` is taken from extracted field `date` or `published`; RSS `pubDate` falls back to `first_seen_at` (UTC) if missing or unparseable.
+- **Fetch limits**: HTTP timeout `15.0s` (`follow_redirects=True`, default UA `mkrss/0.1 (+https://github.com/fenneh/mkrss)`). Browser timeout `25000ms` (`wait_until="networkidle"`, `ignore_https_errors=True`, max 2 concurrent contexts).
+- **Empty links / zero matches**: If extraction yields 0 items, or any item fails link rendering / produces an empty link, the feed's `last_status` is set to `"error"` with a summary in `last_error`.
